@@ -1,0 +1,33 @@
+browser_command = "google-chrome"
+chatgpt_url = "https://chatgpt.com/"
+open_new_tab = true
+
+auto_copy = true
+auto_paste = true
+auto_send = false
+
+copy_delay_ms = 300
+browser_open_delay_ms = 2200
+paste_delay_ms = 300
+
+notifications_enabled = true
+
+large_text_warning_enabled = true
+max_chars = 12000
+
+terminal_app_ids = [
+  "konsole",
+  "org.kde.konsole",
+  "kitty",
+  "alacritty",
+  "wezterm",
+  "gnome-terminal",
+  "foot",
+  "tilix",
+]
+
+explain_enabled = true
+translate_enabled = true
+rewrite_enabled = true
+error_enabled = true
+ask_enabled = true

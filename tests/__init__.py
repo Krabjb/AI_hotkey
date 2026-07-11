@@ -1,0 +1,1 @@
+"""AI Hotkeys test suite."""
