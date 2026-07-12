@@ -33,7 +33,7 @@ class CliSmokeTests(unittest.TestCase):
             timeout=10,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.strip(), "AI Hotkeys 2.0.0")
+        self.assertEqual(result.stdout.strip(), "AI Hotkeys 2.1.0")
 
 
 if __name__ == "__main__":

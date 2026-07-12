@@ -13,10 +13,13 @@ class SelectedText:
     text: str
     source: str
     fresh: bool
+    fallback_used: bool = False
+    fallback_reason: str = ""
 
 
 def acquire_text(config: Config, *, fresh_only: bool = False) -> SelectedText | None:
     state = load_state()
+    auto_copy_reason = ""
 
     primary = _read_primary()
     if _usable(primary, state):
@@ -31,6 +34,7 @@ def acquire_text(config: Config, *, fresh_only: bool = False) -> SelectedText | 
         if copied.attempted and _usable(copied.text, state):
             _save_source_safely(copied.text)
             return SelectedText(copied.text, f"auto-copy:{copied.backend}", True)
+        auto_copy_reason = copied.reason
 
     if fresh_only:
         return None
@@ -41,11 +45,23 @@ def acquire_text(config: Config, *, fresh_only: bool = False) -> SelectedText | 
 
     if is_last_generated(clipboard, state):
         if state.last_source.strip():
-            return SelectedText(state.last_source, "session-cache", False)
+            return SelectedText(
+                state.last_source,
+                "session-cache",
+                False,
+                bool(auto_copy_reason),
+                auto_copy_reason,
+            )
         return None
 
     _save_source_safely(clipboard)
-    return SelectedText(clipboard, "clipboard", False)
+    return SelectedText(
+        clipboard,
+        "clipboard",
+        False,
+        bool(auto_copy_reason),
+        auto_copy_reason,
+    )
 
 
 def _usable(text: str, state: SessionState) -> bool:

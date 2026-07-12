@@ -2,9 +2,9 @@ from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path
-import shutil
 import subprocess
 import sys
+import time
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
@@ -27,10 +27,11 @@ from PySide6.QtWidgets import (
 )
 
 from ..browser import BrowserError, open_chatgpt, paste_prompt
-from ..clipboard import ClipboardError, write_text
-from ..config import Config, save_config
+from ..clipboard import ClipboardError, read_text, write_text
+from ..config import Config, TranslateConfig, save_config
 from ..diagnostics import diagnostic_report, probe_clipboard
 from ..session_cache import save_generated
+from ..runtime import tool_path
 from .action_editor import ActionEditor, restore_default_prompt
 
 
@@ -50,6 +51,7 @@ class SettingsWindow(QMainWindow):
         self.config = config
         self.config_path = config_path
         self.action_checks: dict[str, QCheckBox] = {}
+        self._last_diagnostic_test_ms: dict[str, float] = {}
         self.setWindowTitle("AI Hotkeys Settings")
         self.resize(900, 680)
 
@@ -57,6 +59,7 @@ class SettingsWindow(QMainWindow):
         root_layout = QVBoxLayout(root)
         tabs = QTabWidget()
         tabs.addTab(self._general_tab(), "Основные")
+        tabs.addTab(self._translate_tab(), "Google Translate")
         tabs.addTab(self._actions_tab(), "Действия")
         tabs.addTab(self._hotkeys_tab(), "Хоткеи")
         tabs.addTab(self._diagnostics_tab(), "Диагностика")
@@ -94,9 +97,14 @@ class SettingsWindow(QMainWindow):
         self.paste_delay = self._spin(self.config.paste_delay_ms, 0, 10000, " мс")
         self.notifications = QCheckBox()
         self.notifications.setChecked(self.config.notifications_enabled)
+        self.notifications_verbose = QCheckBox()
+        self.notifications_verbose.setChecked(self.config.notifications_verbose)
         self.large_warning = QCheckBox()
         self.large_warning.setChecked(self.config.large_text_warning_enabled)
         self.max_chars = self._spin(self.config.max_chars, 1, 1_000_000, "")
+        self.duplicate_window = self._spin(
+            self.config.duplicate_action_window_ms, 0, 10000, " мс"
+        )
         self.terminals = QPlainTextEdit("\n".join(self.config.terminal_app_ids))
         self.terminals.setMaximumHeight(120)
 
@@ -110,9 +118,24 @@ class SettingsWindow(QMainWindow):
         form.addRow("Ожидание браузера", self.browser_delay)
         form.addRow("Задержка перед вставкой", self.paste_delay)
         form.addRow("Уведомления", self.notifications)
+        form.addRow("Подробные уведомления", self.notifications_verbose)
         form.addRow("Предупреждать о большом тексте", self.large_warning)
         form.addRow("Максимум символов", self.max_chars)
+        form.addRow("Защита от повторного нажатия", self.duplicate_window)
         form.addRow("ID терминальных приложений", self.terminals)
+        return tab
+
+    def _translate_tab(self) -> QWidget:
+        tab = QWidget()
+        form = QFormLayout(tab)
+        self.translate_url = QLineEdit(self.config.translate.url)
+        self.translate_source = QLineEdit(self.config.translate.source_language)
+        self.translate_target = QLineEdit(self.config.translate.target_language)
+        self.translate_max_chars = self._spin(self.config.translate.max_chars, 1, 100_000, "")
+        form.addRow("URL Google Translate", self.translate_url)
+        form.addRow("Исходный язык", self.translate_source)
+        form.addRow("Целевой язык", self.translate_target)
+        form.addRow("Максимум символов в URL", self.translate_max_chars)
         return tab
 
     def _actions_tab(self) -> QWidget:
@@ -124,7 +147,7 @@ class SettingsWindow(QMainWindow):
         )
         table.verticalHeader().setVisible(False)
         table.setAlternatingRowColors(True)
-        command_path = str(shutil.which("ai-hotkeys") or Path.home() / ".local/bin/ai-hotkeys")
+        command_path = str(tool_path("ai-hotkeys") or Path.home() / ".local/bin/ai-hotkeys")
 
         for row, (command, title, hotkey) in enumerate(ACTION_ROWS):
             enabled = QCheckBox()
@@ -144,7 +167,7 @@ class SettingsWindow(QMainWindow):
 
             edit_button = QPushButton("Изменить")
             reset_button = QPushButton("Восстановить")
-            if command == "ask":
+            if command in {"ask", "translate"}:
                 edit_button.setText("Не используется")
                 edit_button.setEnabled(False)
                 reset_button.setEnabled(False)
@@ -218,9 +241,17 @@ class SettingsWindow(QMainWindow):
             "browser_open_delay_ms": self.browser_delay.value(),
             "paste_delay_ms": self.paste_delay.value(),
             "notifications_enabled": self.notifications.isChecked(),
+            "notifications_verbose": self.notifications_verbose.isChecked(),
             "large_text_warning_enabled": self.large_warning.isChecked(),
             "max_chars": self.max_chars.value(),
+            "duplicate_action_window_ms": self.duplicate_window.value(),
             "terminal_app_ids": terminal_ids or self.config.terminal_app_ids,
+            "translate": TranslateConfig(
+                url=self.translate_url.text().strip(),
+                source_language=self.translate_source.text().strip(),
+                target_language=self.translate_target.text().strip(),
+                max_chars=self.translate_max_chars.value(),
+            ),
         }
         values.update(
             {f"{action}_enabled": checkbox.isChecked() for action, checkbox in self.action_checks.items()}
@@ -246,26 +277,58 @@ class SettingsWindow(QMainWindow):
         QMessageBox.information(self, "AI Hotkeys", message)
 
     def _open_test_tab(self) -> None:
+        if not self._begin_diagnostic_test("tab"):
+            return
+        if QMessageBox.question(
+            self,
+            "AI Hotkeys",
+            "Проверка откроет новую вкладку ChatGPT. Продолжить?",
+        ) != QMessageBox.StandardButton.Yes:
+            return
         try:
             open_chatgpt(self._current_config())
         except BrowserError as exc:
             QMessageBox.critical(self, "AI Hotkeys", str(exc))
 
     def _test_paste(self) -> None:
+        if not self._begin_diagnostic_test("paste"):
+            return
+        if QMessageBox.question(
+            self,
+            "AI Hotkeys",
+            "Проверка автопаста откроет новую вкладку и временно изменит clipboard. Продолжить?",
+        ) != QMessageBox.StandardButton.Yes:
+            return
         text = "AI Hotkeys: проверка автоматической вставки"
         config = self._current_config()
+        original: str | None = None
+        try:
+            original = read_text()
+        except ClipboardError:
+            pass
+
+        pasted = False
+        failure: Exception | None = None
         try:
             write_text(text)
             open_chatgpt(config)
+            pasted = paste_prompt(config, text)
         except (ClipboardError, BrowserError) as exc:
-            QMessageBox.critical(self, "AI Hotkeys", str(exc))
+            failure = exc
+        finally:
+            if original is not None:
+                try:
+                    write_text(original)
+                except ClipboardError:
+                    pass
+        if failure is not None:
+            QMessageBox.critical(self, "AI Hotkeys", str(failure))
             return
-        try:
-            save_generated(text)
-        except OSError:
-            pass
-        pasted = paste_prompt(config, text)
-        message = "Команда вставки выполнена." if pasted else "Автопаст недоступен. Текст оставлен в clipboard."
+        message = (
+            "Команда вставки выполнена. Исходный clipboard восстановлен."
+            if pasted
+            else "Автопаст недоступен. Исходный clipboard восстановлен."
+        )
         QMessageBox.information(self, "AI Hotkeys", message)
 
     def _copy_report(self) -> None:
@@ -288,7 +351,7 @@ class SettingsWindow(QMainWindow):
             QMessageBox.critical(self, "AI Hotkeys", str(exc))
 
     def _open_kde_shortcuts(self) -> None:
-        executable = shutil.which("systemsettings") or shutil.which("systemsettings6")
+        executable = tool_path("systemsettings") or tool_path("systemsettings6")
         if executable:
             try:
                 subprocess.Popen([executable, "kcm_keys"], start_new_session=True)
@@ -300,6 +363,14 @@ class SettingsWindow(QMainWindow):
             "AI Hotkeys",
             "Откройте: Параметры системы → Клавиатура → Сочетания клавиш.",
         )
+
+    def _begin_diagnostic_test(self, name: str) -> bool:
+        now = time.monotonic_ns() / 1_000_000
+        previous = self._last_diagnostic_test_ms.get(name, 0.0)
+        if now - previous < self.config.duplicate_action_window_ms:
+            return False
+        self._last_diagnostic_test_ms[name] = now
+        return True
 
     @staticmethod
     def _spin(value: int, minimum: int, maximum: int, suffix: str) -> QSpinBox:

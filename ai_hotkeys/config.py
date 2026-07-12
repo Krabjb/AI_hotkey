@@ -1,10 +1,12 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 import json
 import os
 from pathlib import Path
+import shutil
 import tempfile
+import time
 
 try:
     import tomllib
@@ -37,6 +39,14 @@ USER_PROMPTS_DIR = USER_CONFIG_DIR / "prompts"
 
 
 @dataclass(frozen=True)
+class TranslateConfig:
+    url: str = "https://translate.google.com/"
+    source_language: str = "auto"
+    target_language: str = "en"
+    max_chars: int = 5000
+
+
+@dataclass(frozen=True)
 class Config:
     browser_command: str = "google-chrome"
     chatgpt_url: str = "https://chatgpt.com/"
@@ -48,9 +58,12 @@ class Config:
     browser_open_delay_ms: int = 2200
     paste_delay_ms: int = 300
     notifications_enabled: bool = True
+    notifications_verbose: bool = False
     large_text_warning_enabled: bool = True
     max_chars: int = 12000
+    duplicate_action_window_ms: int = 900
     terminal_app_ids: tuple[str, ...] = DEFAULT_TERMINAL_APP_IDS
+    translate: TranslateConfig = field(default_factory=TranslateConfig)
     explain_enabled: bool = True
     translate_enabled: bool = True
     rewrite_enabled: bool = True
@@ -64,6 +77,9 @@ class Config:
 def load_config(path: Path = USER_CONFIG_PATH) -> Config:
     data = _read_toml(path) if path.exists() else {}
     defaults = Config()
+    translate_data = data.get("translate", {})
+    if not isinstance(translate_data, dict):
+        translate_data = {}
 
     return Config(
         browser_command=_coerce_str(data.get("browser_command", defaults.browser_command)),
@@ -89,13 +105,34 @@ def load_config(path: Path = USER_CONFIG_PATH) -> Config:
         notifications_enabled=_coerce_bool(
             data.get("notifications_enabled", defaults.notifications_enabled)
         ),
+        notifications_verbose=_coerce_bool(
+            data.get("notifications_verbose", defaults.notifications_verbose)
+        ),
         large_text_warning_enabled=_coerce_bool(
             data.get("large_text_warning_enabled", defaults.large_text_warning_enabled)
         ),
         max_chars=_coerce_int(data.get("max_chars", defaults.max_chars), defaults.max_chars),
+        duplicate_action_window_ms=_coerce_int(
+            data.get("duplicate_action_window_ms", defaults.duplicate_action_window_ms),
+            defaults.duplicate_action_window_ms,
+            allow_zero=True,
+        ),
         terminal_app_ids=_coerce_string_tuple(
             data.get("terminal_app_ids", defaults.terminal_app_ids),
             defaults.terminal_app_ids,
+        ),
+        translate=TranslateConfig(
+            url=_coerce_str(translate_data.get("url", defaults.translate.url)),
+            source_language=_coerce_str(
+                translate_data.get("source_language", defaults.translate.source_language)
+            ),
+            target_language=_coerce_str(
+                translate_data.get("target_language", defaults.translate.target_language)
+            ),
+            max_chars=_coerce_int(
+                translate_data.get("max_chars", defaults.translate.max_chars),
+                defaults.translate.max_chars,
+            ),
         ),
         explain_enabled=_coerce_bool(data.get("explain_enabled", True)),
         translate_enabled=_coerce_bool(data.get("translate_enabled", True)),
@@ -123,6 +160,74 @@ def save_config(config: Config, path: Path = USER_CONFIG_PATH) -> None:
         temp_path.unlink(missing_ok=True)
 
 
+def migrate_config(path: Path = USER_CONFIG_PATH) -> Path | None:
+    """Add missing 2.1 keys while preserving existing TOML text and unknown values."""
+    if not path.exists():
+        save_config(Config(), path)
+        return None
+
+    data = _read_toml(path)
+    lines = path.read_text(encoding="utf-8").splitlines()
+    additions: list[str] = []
+    if "duplicate_action_window_ms" not in data:
+        additions.append("duplicate_action_window_ms = 900")
+    if "notifications_verbose" not in data:
+        additions.append("notifications_verbose = false")
+
+    if additions:
+        first_section = next(
+            (index for index, line in enumerate(lines) if line.strip().startswith("[")),
+            len(lines),
+        )
+        prefix = ([""] if first_section and lines[first_section - 1].strip() else []) + additions
+        lines[first_section:first_section] = prefix + [""]
+
+    translate = data.get("translate")
+    defaults = TranslateConfig()
+    translate_values = {
+        "url": defaults.url,
+        "source_language": defaults.source_language,
+        "target_language": defaults.target_language,
+        "max_chars": defaults.max_chars,
+    }
+    if not isinstance(translate, dict):
+        if lines and lines[-1].strip():
+            lines.append("")
+        lines.append("[translate]")
+        lines.extend(_render_migration_value(name, value) for name, value in translate_values.items())
+    else:
+        missing = [(name, value) for name, value in translate_values.items() if name not in translate]
+        if missing:
+            section_start = next(
+                index
+                for index, line in enumerate(lines)
+                if line.strip().casefold() == "[translate]"
+            )
+            section_end = next(
+                (
+                    index
+                    for index in range(section_start + 1, len(lines))
+                    if lines[index].strip().startswith("[")
+                ),
+                len(lines),
+            )
+            lines[section_end:section_end] = [
+                _render_migration_value(name, value) for name, value in missing
+            ]
+
+    changed = bool(additions) or not isinstance(translate, dict) or bool(
+        isinstance(translate, dict)
+        and any(name not in translate for name in translate_values)
+    )
+    if not changed:
+        return None
+
+    backup = path.with_name(f"{path.name}.backup-{time.strftime('%Y%m%d-%H%M%S')}")
+    shutil.copy2(path, backup)
+    _atomic_write_text(path, "\n".join(lines).rstrip() + "\n")
+    return backup
+
+
 def _serialize_toml(config: Config) -> str:
     lines: list[str] = []
     section_breaks = {
@@ -136,6 +241,8 @@ def _serialize_toml(config: Config) -> str:
 
     for field in fields(config):
         name = field.name
+        if name == "translate":
+            continue
         if name in section_breaks and lines and lines[-1] != "":
             lines.append("")
         value = getattr(config, name)
@@ -151,7 +258,36 @@ def _serialize_toml(config: Config) -> str:
         else:
             lines.append(f"{name} = {json.dumps(str(value), ensure_ascii=False)}")
 
+    lines.extend(("", "[translate]"))
+    for translate_field in fields(config.translate):
+        name = translate_field.name
+        value = getattr(config.translate, name)
+        if isinstance(value, int):
+            lines.append(f"{name} = {value}")
+        else:
+            lines.append(f"{name} = {json.dumps(str(value), ensure_ascii=False)}")
+
     return "\n".join(lines).rstrip() + "\n"
+
+
+def _atomic_write_text(path: Path, content: str) -> None:
+    fd, temp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    temp_path = Path(temp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as config_file:
+            config_file.write(content)
+            config_file.flush()
+            os.fsync(config_file.fileno())
+        os.chmod(temp_path, 0o600)
+        os.replace(temp_path, path)
+    finally:
+        temp_path.unlink(missing_ok=True)
+
+
+def _render_migration_value(name: str, value: object) -> str:
+    if isinstance(value, int):
+        return f"{name} = {value}"
+    return f"{name} = {json.dumps(str(value), ensure_ascii=False)}"
 
 
 def _read_toml(path: Path) -> dict[str, object]:

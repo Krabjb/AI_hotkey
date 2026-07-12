@@ -2,6 +2,27 @@
 
 All notable changes to AI Hotkeys are documented here.
 
+## 2.1.0 - 2026-07-12
+
+### Fixed
+
+- Prevented every `xdotool` invocation in Wayland sessions, including XWayland environments with `DISPLAY` set.
+- Made ydotool readiness depend on a reachable daemon socket instead of a stale socket file.
+- Preserved clipboard text when best-effort ChatGPT paste is unavailable.
+
+### Added
+
+- Google Translate URL flow for `Alt+T`, with configurable source/target languages and length limit.
+- Per-action 900 ms debounce for accidental repeated global-hotkey launches.
+- Session, clipboard, selection, and input backend details in `ai-hotkeys doctor`.
+- Google Translate settings and safer diagnostic browser tests.
+
+### Changed
+
+- `translate.txt` is retained for compatibility but is no longer used by the Translate action.
+- Wayland automatic copy requires a safely identified `kdotool` window and a reachable ydotool daemon.
+- Config migration creates a backup before adding the 2.1 settings.
+
 ## 2.0.0 - 2026-07-11
 
 ### Added

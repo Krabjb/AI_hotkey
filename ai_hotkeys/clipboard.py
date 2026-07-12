@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-import os
-import shutil
 import subprocess
+
+from .runtime import UNKNOWN, WAYLAND, X11, session_type, tool_path
 
 
 class ClipboardError(RuntimeError):
@@ -18,9 +18,30 @@ def read_primary_text() -> str:
     return _read_selection(primary=True)
 
 
+def clipboard_backend() -> str:
+    current = session_type()
+    if current == WAYLAND:
+        return "wl-clipboard" if tool_path("wl-paste") and tool_path("wl-copy") else "unavailable"
+    if current == X11:
+        return "xclip" if tool_path("xclip") else "unavailable"
+    return "wl-clipboard" if tool_path("wl-paste") and tool_path("wl-copy") else (
+        "xclip" if tool_path("xclip") else "unavailable"
+    )
+
+
+def selection_backend() -> str:
+    current = session_type()
+    if current == WAYLAND:
+        return "wl-paste --primary" if tool_path("wl-paste") else "unavailable"
+    if current == X11:
+        return "xclip primary" if tool_path("xclip") else "unavailable"
+    return "wl-paste --primary" if tool_path("wl-paste") else (
+        "xclip primary" if tool_path("xclip") else "unavailable"
+    )
+
+
 def _read_selection(*, primary: bool) -> str:
     errors: list[str] = []
-
     for command in _read_commands(primary=primary):
         try:
             result = subprocess.run(
@@ -33,29 +54,22 @@ def _read_selection(*, primary: bool) -> str:
         except (OSError, subprocess.TimeoutExpired) as exc:
             errors.append(f"{command[0]} failed: {exc}")
             continue
-
         if result.returncode == 0:
             return result.stdout
-
-        # Empty clipboard or non-text clipboard data should behave like empty text.
         if command[0] in {"wl-paste", "xclip"} and result.returncode == 1:
             return ""
-
         errors.append(_format_error(command, result))
 
     if not errors:
         raise ClipboardError("No clipboard tool found. Install wl-clipboard or xclip.")
-
-    selection_name = "primary selection" if primary else "clipboard"
-    raise ClipboardError(
-        f"Could not read {selection_name}. Install wl-clipboard for Wayland or xclip for X11."
-    )
+    name = "primary selection" if primary else "clipboard"
+    raise ClipboardError(f"Could not read {name}. Check the configured clipboard backend.")
 
 
 def write_text(text: str) -> None:
     errors: list[str] = []
-
     for command in _write_commands():
+        process: subprocess.Popen[str] | None = None
         try:
             process = subprocess.Popen(
                 command,
@@ -67,65 +81,61 @@ def write_text(text: str) -> None:
             )
             _, stderr = process.communicate(text, timeout=0.5)
         except subprocess.TimeoutExpired:
-            # Clipboard owners such as xclip intentionally stay alive to serve
-            # paste requests. Once stdin is consumed, that means the copy worked.
-            if process.stdin is not None:
+            if process is not None and process.stdin is not None and not process.stdin.closed:
                 process.stdin.close()
             return
         except OSError as exc:
             errors.append(f"{command[0]} failed: {exc}")
             continue
-
         if process.returncode == 0:
             return
-
         detail = (stderr or "").strip()
-        if detail:
-            errors.append(f"{command[0]} exited with {process.returncode}: {detail}")
-        else:
-            errors.append(f"{command[0]} exited with {process.returncode}")
+        errors.append(
+            f"{command[0]} exited with {process.returncode}"
+            + (f": {detail}" if detail else "")
+        )
 
     if not errors:
         raise ClipboardError("No clipboard tool found. Install wl-clipboard or xclip.")
-
-    raise ClipboardError("Could not write prompt to clipboard: " + "; ".join(errors))
+    raise ClipboardError("Could not write text to clipboard: " + "; ".join(errors))
 
 
 def _read_commands(*, primary: bool = False) -> Iterable[list[str]]:
-    wayland = bool(os.environ.get("WAYLAND_DISPLAY"))
-    x11 = bool(os.environ.get("DISPLAY"))
-    wl_command = ["wl-paste"]
-    if primary:
-        wl_command.append("--primary")
-    wl_command.extend(["--type", "text", "--no-newline"])
-    xclip_selection = "primary" if primary else "clipboard"
+    current = session_type()
+    wl = ["wl-paste"] + (["--primary"] if primary else []) + ["--type", "text", "--no-newline"]
+    xclip = ["xclip", "-selection", "primary" if primary else "clipboard", "-out"]
 
-    if wayland and shutil.which("wl-paste"):
-        yield wl_command
-    if x11 and shutil.which("xclip"):
-        yield ["xclip", "-selection", xclip_selection, "-out"]
-    if not wayland and shutil.which("wl-paste"):
-        yield wl_command
-    if not x11 and shutil.which("xclip"):
-        yield ["xclip", "-selection", xclip_selection, "-out"]
+    if current == WAYLAND:
+        if tool_path("wl-paste"):
+            yield wl
+        return
+    if current == X11:
+        if tool_path("xclip"):
+            yield xclip
+        return
+    if current == UNKNOWN:
+        if tool_path("wl-paste"):
+            yield wl
+        if tool_path("xclip"):
+            yield xclip
 
 
 def _write_commands() -> Iterable[list[str]]:
-    wayland = bool(os.environ.get("WAYLAND_DISPLAY"))
-    x11 = bool(os.environ.get("DISPLAY"))
-
-    if wayland and shutil.which("wl-copy"):
+    current = session_type()
+    if current == WAYLAND:
+        if tool_path("wl-copy"):
+            yield ["wl-copy"]
+        return
+    if current == X11:
+        if tool_path("xclip"):
+            yield ["xclip", "-selection", "clipboard", "-in"]
+        return
+    if tool_path("wl-copy"):
         yield ["wl-copy"]
-    if x11 and shutil.which("xclip"):
-        yield ["xclip", "-selection", "clipboard", "-in"]
-    if not wayland and shutil.which("wl-copy"):
-        yield ["wl-copy"]
-    if not x11 and shutil.which("xclip"):
+    if tool_path("xclip"):
         yield ["xclip", "-selection", "clipboard", "-in"]
 
 
 def _format_error(command: list[str], result: subprocess.CompletedProcess[str]) -> str:
     stderr = (result.stderr or "").strip()
-    if stderr:
-        return f"{command[0]} exited with {result.returncode}: {stderr}"
-    return f"{command[0]} exited with {result.returncode}"
+    return f"{command[0]} exited with {result.returncode}" + (f": {stderr}" if stderr else "")

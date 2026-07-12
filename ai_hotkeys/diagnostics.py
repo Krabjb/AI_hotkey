@@ -1,19 +1,23 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-import os
 from pathlib import Path
-import shutil
 import subprocess
 
-from .browser import paste_backend
-from .clipboard import ClipboardError, read_primary_text, read_text
+from .clipboard import (
+    ClipboardError,
+    clipboard_backend,
+    read_primary_text,
+    read_text,
+    selection_backend,
+)
 from .config import USER_CONFIG_PATH
+from .input_backend import selected_input_backend, ydotool_status
+from .runtime import WAYLAND, session_type, tool_path
 from .session_cache import cache_path, text_hash
-from .input_backend import ydotool_ready, ydotool_socket
 
 
-TOOLS = ("google-chrome", "wl-paste", "wl-copy", "xclip", "xdotool", "ydotool", "kdotool")
+TOOLS = ("google-chrome", "wl-paste", "wl-copy", "xclip", "xdotool", "ydotool", "ydotoold", "kdotool")
 
 
 @dataclass(frozen=True)
@@ -23,19 +27,8 @@ class TextProbe:
     digest: str = ""
 
 
-def session_type() -> str:
-    declared = os.environ.get("XDG_SESSION_TYPE", "").strip().lower()
-    if declared:
-        return declared
-    if os.environ.get("WAYLAND_DISPLAY"):
-        return "wayland"
-    if os.environ.get("DISPLAY"):
-        return "x11"
-    return "unknown"
-
-
 def tool_status() -> dict[str, bool]:
-    return {tool: bool(shutil.which(tool)) for tool in TOOLS}
+    return {tool: bool(tool_path(tool)) for tool in TOOLS}
 
 
 def probe_clipboard(*, primary: bool = False) -> TextProbe:
@@ -47,38 +40,49 @@ def probe_clipboard(*, primary: bool = False) -> TextProbe:
 
 
 def diagnostic_report(config_path: Path = USER_CONFIG_PATH) -> str:
+    current = session_type()
     tools = tool_status()
+    ydotool = ydotool_status()
     clipboard = probe_clipboard()
     primary = probe_clipboard(primary=True)
+    xdotool_label = "missing"
+    if tools["xdotool"]:
+        xdotool_label = "installed, disabled on Wayland" if current == WAYLAND else "found"
+
     lines = [
-        "AI Hotkeys 2 diagnostics",
-        f"session: {session_type()}",
+        "AI Hotkeys 2.1 diagnostics",
+        f"session: {current}",
+        f"clipboard_backend: {clipboard_backend()}",
+        f"selection_backend: {selection_backend()}",
+        f"input_backend: {selected_input_backend()}",
         f"config: {config_path}",
         f"session_cache: {cache_path()}",
-        f"paste_backend: {paste_backend()}",
-        f"ydotool_service: {_ydotool_service_status()}",
-        f"ydotool_socket: {ydotool_socket() or 'unavailable'}",
-        f"ydotool_ready: {'yes' if ydotool_ready() else 'no'}",
+        f"google-chrome: {'found' if tools['google-chrome'] else 'missing'}",
+        f"wl-copy: {'found' if tools['wl-copy'] else 'missing'}",
+        f"wl-paste: {'found' if tools['wl-paste'] else 'missing'}",
+        f"xclip: {'found' if tools['xclip'] else 'missing'}",
+        f"kdotool: {'found' if tools['kdotool'] else 'missing'}",
+        f"ydotool: {'found' if ydotool.client_found else 'missing'}",
+        f"ydotoold: {'found' if ydotool.daemon_found else 'missing'}",
+        f"ydotoold_state: {_ydotool_service_status()}",
+        f"ydotool_socket: {ydotool.socket_path or 'missing'}",
+        f"ydotool_ready: {'yes' if ydotool.ready else 'no'} ({ydotool.reason})",
+        f"xdotool: {xdotool_label}",
+        _format_probe("clipboard", clipboard),
+        _format_probe("primary_selection", primary),
     ]
-    lines.extend(f"{name}: {'found' if found else 'missing'}" for name, found in tools.items())
-    lines.extend(
-        [
-            _format_probe("clipboard", clipboard),
-            _format_probe("primary_selection", primary),
-        ]
-    )
     return "\n".join(lines)
 
 
 def _format_probe(name: str, probe: TextProbe) -> str:
     if not probe.available:
         return f"{name}: unavailable"
-    digest = probe.digest or "empty"
-    return f"{name}: available, length={probe.length}, sha256={digest}"
+    state = "non-empty" if probe.length else "empty"
+    return f"{name}: {state}, length={probe.length}, sha256={probe.digest or 'empty'}"
 
 
 def _ydotool_service_status() -> str:
-    if not shutil.which("systemctl"):
+    if not tool_path("systemctl"):
         return "unknown"
     try:
         result = subprocess.run(
