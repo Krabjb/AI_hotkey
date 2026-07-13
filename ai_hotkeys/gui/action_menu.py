@@ -30,11 +30,12 @@ class MenuAction:
 
 ACTIONS = (
     MenuAction("explain", "Explain", "Объяснить выделенный текст", QStyle.SP_MessageBoxInformation),
-    MenuAction("translate", "Translate", "Перевести на английский", QStyle.SP_ArrowRight),
+    MenuAction("translate", "Translate", "Перевести через Google Translate", QStyle.SP_ArrowRight),
     MenuAction("rewrite", "Rewrite", "Переписать грамотно", QStyle.SP_FileDialogDetailedView),
     MenuAction("error", "Error", "Разобрать ошибку", QStyle.SP_MessageBoxCritical),
     MenuAction("ask", "Ask", "Открыть текст в ChatGPT", QStyle.SP_DialogHelpButton),
     MenuAction("open", "Open ChatGPT", "Открыть пустой новый чат", QStyle.SP_ComputerIcon),
+    MenuAction("settings", "Settings", "Открыть настройки", QStyle.SP_FileDialogInfoView),
 )
 
 
@@ -87,7 +88,7 @@ class ActionMenu(QWidget):
             | Qt.WindowType.WindowStaysOnTopHint
             | Qt.WindowType.Tool
         )
-        self.setFixedSize(680, 390)
+        self.setFixedSize(680, 500)
         self.setStyleSheet(action_menu_stylesheet())
 
         root = QVBoxLayout(self)
@@ -107,7 +108,7 @@ class ActionMenu(QWidget):
 
         for index, item in enumerate(ACTIONS):
             card = ActionCard(item)
-            if item.command != "open":
+            if item.command not in {"open", "settings"}:
                 card.setEnabled(config.action_enabled(item.command))
             card.clicked.connect(lambda _checked=False, command=item.command: self.choose(command))
             self.cards.append(card)

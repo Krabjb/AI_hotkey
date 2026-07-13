@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-import os
 import re
-import shutil
 import subprocess
+
+from .runtime import WAYLAND, X11, session_type, tool_path
 
 
 @dataclass(frozen=True)
@@ -15,16 +15,14 @@ class ActiveWindow:
 
 
 def get_active_window() -> ActiveWindow | None:
-    wayland = bool(os.environ.get("WAYLAND_DISPLAY"))
-    x11 = bool(os.environ.get("DISPLAY"))
-
-    if wayland and shutil.which("kdotool"):
+    current = session_type()
+    if current == WAYLAND and tool_path("kdotool"):
         app_id = _run_output(["kdotool", "getactivewindow", "getwindowclassname"])
         title = _run_output(["kdotool", "getactivewindow", "getwindowname"])
         if app_id or title:
             return ActiveWindow(app_id=app_id, title=title, backend="kdotool")
 
-    if x11 and shutil.which("xdotool"):
+    if current == X11 and tool_path("xdotool"):
         app_id = _run_output(["xdotool", "getactivewindow", "getwindowclassname"])
         title = _run_output(["xdotool", "getactivewindow", "getwindowname"])
         if app_id or title:

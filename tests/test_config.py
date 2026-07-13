@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from ai_hotkeys.config import Config, load_config, save_config
+from ai_hotkeys.config import Config, TranslateConfig, load_config, migrate_config, save_config
 
 
 class ConfigTests(unittest.TestCase):
@@ -18,6 +18,8 @@ class ConfigTests(unittest.TestCase):
                 paste_delay_ms=500,
                 terminal_app_ids=("konsole", "kitty"),
                 rewrite_enabled=False,
+                duplicate_action_window_ms=750,
+                translate=TranslateConfig(target_language="de", max_chars=4200),
             )
 
             save_config(expected, path)
@@ -39,6 +41,26 @@ class ConfigTests(unittest.TestCase):
             self.assertFalse(config.auto_paste)
             self.assertTrue(config.auto_copy)
             self.assertFalse(config.auto_send)
+            self.assertEqual(config.translate.target_language, "en")
+            self.assertEqual(config.duplicate_action_window_ms, 900)
+
+    def test_migration_preserves_comments_and_unknown_values(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.toml"
+            path.write_text(
+                '# custom comment\nbrowser_command = "my-browser"\ncustom_value = "keep-me"\n',
+                encoding="utf-8",
+            )
+
+            backup = migrate_config(path)
+            migrated = path.read_text(encoding="utf-8")
+
+            self.assertIsNotNone(backup)
+            self.assertTrue(backup.exists())
+            self.assertIn("# custom comment", migrated)
+            self.assertIn('custom_value = "keep-me"', migrated)
+            self.assertIn("duplicate_action_window_ms = 900", migrated)
+            self.assertIn("[translate]", migrated)
 
 
 if __name__ == "__main__":

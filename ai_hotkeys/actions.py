@@ -6,13 +6,14 @@ from .clipboard import ClipboardError, write_text
 from .config import Config
 from .dialogs import confirm_large_text
 from .notifications import error, notify
+from .google_translate import open_translate
 from .prompts import PromptError, render_prompt
 from .selection import SelectedText, acquire_text
 from .session_cache import save_generated
 
 
-PROMPT_ACTIONS = {"explain", "translate", "rewrite", "error"}
-TEXT_ACTIONS = PROMPT_ACTIONS | {"ask"}
+PROMPT_ACTIONS = {"explain", "rewrite", "error"}
+TEXT_ACTIONS = PROMPT_ACTIONS | {"ask", "translate"}
 
 
 def run_action(action: str, config: Config) -> int:
@@ -30,6 +31,8 @@ def run_action(action: str, config: Config) -> int:
         return 0
     if action == "ask":
         return _run_ask(config)
+    if action == "translate":
+        return _run_translate(config)
     return _run_prompt_action(action, config)
 
 
@@ -44,6 +47,7 @@ def _run_prompt_action(action: str, config: Config) -> int:
         return 1
     if not _allow_text(selected, config):
         return 0
+    _notify_copy_fallback(selected, config)
 
     try:
         prompt = render_prompt(action, selected.text)
@@ -62,6 +66,29 @@ def _run_ask(config: Config) -> int:
     if not _allow_text(selected, config):
         return 0
     return _deliver_text(selected.text, config)
+
+
+def _run_translate(config: Config) -> int:
+    selected = acquire_text(config, fresh_only=True)
+    try:
+        if selected is None:
+            open_translate(config)
+            return 0
+        if len(selected.text) > config.translate.max_chars:
+            write_text(selected.text)
+            open_translate(config)
+            notify(
+                "Текст слишком длинный. Он скопирован — вставьте его через Ctrl+V.",
+                enabled=config.notifications_enabled,
+            )
+            return 0
+        open_translate(config, selected.text)
+        return 0
+    except ClipboardError as exc:
+        error("AI Hotkeys: ошибка буфера обмена", str(exc))
+    except BrowserError as exc:
+        error("AI Hotkeys: ошибка браузера", str(exc))
+    return 1
 
 
 def _allow_text(selected: SelectedText, config: Config) -> bool:
@@ -104,7 +131,7 @@ def _deliver_text(text: str, config: Config) -> int:
         )
     else:
         notify(
-            "Промпт скопирован. Нажмите Ctrl+V в ChatGPT.",
+            "Текст скопирован. Нажмите Ctrl+V в ChatGPT.",
             enabled=config.notifications_enabled,
         )
     return 0
@@ -118,3 +145,14 @@ def _open_only(config: Config) -> int:
         return 1
     notify("AI Hotkeys: ChatGPT открыт", enabled=config.notifications_enabled)
     return 0
+
+
+def _notify_copy_fallback(selected: SelectedText, config: Config) -> None:
+    if not selected.fallback_used:
+        return
+    body = selected.fallback_reason if config.notifications_verbose else ""
+    notify(
+        "Не удалось автоматически скопировать выделение. Использован буфер обмена.",
+        body,
+        enabled=config.notifications_enabled,
+    )

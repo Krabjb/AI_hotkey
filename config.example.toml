@@ -11,9 +11,11 @@ browser_open_delay_ms = 2200
 paste_delay_ms = 300
 
 notifications_enabled = true
+notifications_verbose = false
 
 large_text_warning_enabled = true
 max_chars = 12000
+duplicate_action_window_ms = 900
 
 terminal_app_ids = [
   "konsole",
@@ -31,3 +33,9 @@ translate_enabled = true
 rewrite_enabled = true
 error_enabled = true
 ask_enabled = true
+
+[translate]
+url = "https://translate.google.com/"
+source_language = "auto"
+target_language = "en"
+max_chars = 5000

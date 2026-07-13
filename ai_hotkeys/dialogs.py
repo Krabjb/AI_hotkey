@@ -1,21 +1,21 @@
 from __future__ import annotations
 
-import shutil
 import subprocess
 import sys
 
 from . import __app_name__
+from .runtime import tool_path
 
 
 def notify(summary: str, body: str = "") -> None:
-    if shutil.which("notify-send"):
+    if tool_path("notify-send"):
         command = ["notify-send", "-a", __app_name__, summary]
         if body:
             command.append(body)
         _run_quiet(command)
         return
 
-    if shutil.which("kdialog"):
+    if tool_path("kdialog"):
         message = summary if not body else f"{summary}\n\n{body}"
         _run_quiet(["kdialog", "--title", __app_name__, "--passivepopup", message, "5"])
         return
@@ -25,7 +25,7 @@ def notify(summary: str, body: str = "") -> None:
 
 
 def error(summary: str, body: str = "") -> None:
-    if shutil.which("kdialog"):
+    if tool_path("kdialog"):
         message = summary if not body else f"{summary}\n\n{body}"
         _run_quiet(["kdialog", "--title", __app_name__, "--error", message])
         return
@@ -40,11 +40,15 @@ def confirm_large_text(length: int, max_chars: int) -> bool:
         "Continue and open ChatGPT anyway?"
     )
 
-    if shutil.which("kdialog"):
-        result = subprocess.run(
-            ["kdialog", "--title", __app_name__, "--warningcontinuecancel", message],
-            check=False,
-        )
+    if tool_path("kdialog"):
+        try:
+            result = subprocess.run(
+                ["kdialog", "--title", __app_name__, "--warningcontinuecancel", message],
+                check=False,
+                timeout=30,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return False
         return result.returncode == 0
 
     if sys.stdin.isatty():
@@ -70,4 +74,3 @@ def _run_quiet(command: list[str]) -> None:
         )
     except (OSError, subprocess.TimeoutExpired):
         return
-

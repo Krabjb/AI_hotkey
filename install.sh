@@ -100,7 +100,7 @@ if has_command ydotool && has_command systemctl; then
   fi
 fi
 
-print_header "Installing AI Hotkeys v2"
+print_header "Installing AI Hotkeys v2.1"
 
 mkdir -p "$INSTALL_DIR" "$BIN_DIR" "$CONFIG_DIR" "$PROMPTS_DIR"
 rm -rf "$INSTALL_DIR/ai_hotkeys" "$INSTALL_DIR/prompts" "$INSTALL_DIR/scripts"
@@ -136,9 +136,9 @@ if [ ! -f "$CONFIG_PATH" ]; then
   printf 'Created config: %s\n' "$CONFIG_PATH"
 else
   PYTHONPATH="$INSTALL_DIR" "$VENV_DIR/bin/python" -c \
-    'import sys; from pathlib import Path; from ai_hotkeys.config import load_config, save_config; p=Path(sys.argv[1]); save_config(load_config(p), p)' \
+    'import sys; from pathlib import Path; from ai_hotkeys.config import migrate_config; p=Path(sys.argv[1]); backup=migrate_config(p); print(f"Backed up existing config: {backup}" if backup else "Config already contains current settings.")' \
     "$CONFIG_PATH"
-  printf 'Migrated existing config to v2: %s\n' "$CONFIG_PATH"
+  printf 'Checked existing config: %s\n' "$CONFIG_PATH"
 fi
 
 different_prompts=()
@@ -187,7 +187,7 @@ if has_command ydotool; then
 
 Wayland automatic copy/paste requires the ydotool system service and permission
 to use its socket. Run `systemctl status ydotool` and see the README setup section
-if doctor reports that the paste backend is unavailable.
+if doctor reports that the input backend is unavailable.
 EOF
 fi
 
